@@ -49,6 +49,8 @@ export interface Config {
   comfyuiPort: number
   /** Anima 工作流目录（comfy_anima 用：<此目录>/<workflow>/workflow.json） */
   animaWorkflowDir: string
+  /** 孤儿化启动器路径（切断父链，web 重启不连带杀掉 ComfyUI）；空串 = 直接 spawn */
+  spawnDetachedPath: string
 }
 export const Config = z.object({
   comfyuiBin: z.string().default('comfyui-skill'),
@@ -58,6 +60,7 @@ export const Config = z.object({
   comfyuiPython: z.string().default('D:/桌面/ComfyUI/.venv/Scripts/python.exe'),
   comfyuiPort: z.number().default(8300),
   animaWorkflowDir: z.string().default('E:/alice/anima/02-技能包/comfyui-good-anima/comfyui-manager/workspace/data/local'),
+  spawnDetachedPath: z.string().default('E:/alice/self-plugins/dsh-agent-nodeforge/scripts/spawn-detached.mjs'),
 })
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -361,14 +364,31 @@ export function apply(ctx: Context, config: Config): void {
       let pid: number | undefined
       try {
         // -u 无缓冲：启动日志实时可读（排障时 tail 不再滞后）
-        const child = spawn(pythonPath, ['-u', 'main.py', '--listen', '127.0.0.1', '--port', String(config.comfyuiPort), '--enable-manager', '--preview-method', 'auto'], {
-          cwd: config.comfyuiDir,
-          detached: true,
-          stdio: logFd !== undefined ? ['ignore', logFd, logFd] : 'ignore',
-          windowsHide: true,
-        })
+        const pyArgs = ['-u', 'main.py', '--listen', '127.0.0.1', '--port', String(config.comfyuiPort), '--enable-manager', '--preview-method', 'auto']
+        // 孤儿化启动（2026-10-28 修）：直接 spawn + detached:true 在 Windows 上**不等于**孤儿化。
+        // 守护重启 web 用的是 taskkill /T（沿 ParentProcessId 链遍历）⇒ 直接子进程被连带杀掉。
+        // 经一个自灭的中间层转手，父链就断了（对照实验见 spawn-detached.mjs 头注：同一次
+        // taskkill /T /F /PID <parent> 下，直接子进程死、转手的活）。这解释了「web 重启后 ComfyUI 消失」。
+        const useLauncher = config.spawnDetachedPath !== '' && existsSync(config.spawnDetachedPath)
+        const child = useLauncher
+          ? spawn(process.execPath, [config.spawnDetachedPath, logPath, '--', pythonPath, ...pyArgs], {
+            cwd: config.comfyuiDir,
+            detached: true,
+            stdio: 'ignore', // 真进程的 stdout/stderr 由启动器接进 logPath
+            windowsHide: true,
+          })
+          : spawn(pythonPath, pyArgs, {
+            cwd: config.comfyuiDir,
+            detached: true,
+            stdio: logFd !== undefined ? ['ignore', logFd, logFd] : 'ignore',
+            windowsHide: true,
+          })
+        if (!useLauncher && config.spawnDetachedPath !== '') {
+          logger.warn('spawn-detached 启动器不存在，回退直接 spawn（web 重启仍会连带杀掉 ComfyUI）：' + config.spawnDetachedPath)
+        }
         child.unref()
-        pid = child.pid
+        // 走启动器时 child.pid 是启动器的（它 150ms 后自灭）⇒ 不当作 ComfyUI 的 pid 报出去
+        pid = useLauncher ? undefined : child.pid
         // 父进程关闭自己的 fd 副本；子进程已持有重复句柄继续写日志
         if (logFd !== undefined) { try { closeSync(logFd) } catch { /* 忽略 */ } }
         logFd = undefined
@@ -387,7 +407,7 @@ export function apply(ctx: Context, config: Config): void {
         await sleep(3000)
         const st = await runCli(config, ['server', 'status'], 15000)
         if (st.data?.status === 'online') {
-          return { ok: true, pid, url: 'http://127.0.0.1:' + config.comfyuiPort, status: st.data, ...(env.repaired === true ? { note: 'venv 已自动修复（pyvenv.cfg home 重指向）' } : {}) }
+          return { ok: true, ...(pid !== undefined ? { pid } : {}), url: 'http://127.0.0.1:' + config.comfyuiPort, status: st.data, ...(env.repaired === true ? { note: 'venv 已自动修复（pyvenv.cfg home 重指向）' } : {}) }
         }
       }
       // 超时诊断：读启动日志尾部（如果有）
@@ -396,7 +416,7 @@ export function apply(ctx: Context, config: Config): void {
         const content = readFileSync(logPath, 'utf8')
         logTail = content.slice(-800).trim()
       } catch { /* 无日志 */ }
-      return { ok: false, pid, error: '启动超时（300s 未就绪，冷启动可能仍需更久——进程未杀，稍后用 comfy_status 复查）；进程 pid=' + String(pid) + '，启动日志尾：' + (logTail || '（无日志——请检查 ' + config.comfyuiDir + ' 目录权限）') }
+      return { ok: false, ...(pid !== undefined ? { pid } : {}), error: '启动超时（300s 未就绪，冷启动可能仍需更久——进程未杀，稍后用 comfy_status 复查）；进程 pid=' + (pid !== undefined ? String(pid) : '未取得（经孤儿化启动器转手，真 pid 需按端口反查）') + '，启动日志尾：' + (logTail || '（无日志——请检查 ' + config.comfyuiDir + ' 目录权限）') }
     },
   }))
 
