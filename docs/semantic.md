@@ -14,7 +14,7 @@
 
 ## 1 · 定位与反定位
 
-**定位**：把主人既有的 `comfyui-skill` CLI（`<bin> --json --dir <workspaceDir> …`）封装成 14 个 DSH 工具， 让模型在同一会话里完成「查服务器状态 → 启停服务器 → 找工作流 → 提交/执行 → 查任务 → 查队列/模型 → 释放显存」的完整生图操控回路，**零重复实现**（不重写 ComfyUI API 客户端）。
+**定位**：把主人既有的 `comfyui-skill` CLI（`<bin> --json --dir <workspaceDir> …`）封装成 15 个 DSH 工具， 让模型在同一会话里完成「查服务器状态 → 启停服务器 → 找工作流 → 提交/执行 → 查任务 → 查队列/模型 → 释放显存」的完整生图操控回路，**零重复实现**（不重写 ComfyUI API 客户端）。
 
 **反定位（本文不管什么）**：
 - 不管 ComfyUI 本体、节点、模型权重（那属于 `D:\桌面\ComfyUI` 与 `comfyui-manager/workspace`，本插件只调用）
@@ -37,7 +37,7 @@
 
 ```
 模型（爱丽丝）
-  │  14 个 comfy_* 工具
+  │  15 个 comfy_* 工具
   ▼
 dsh-comfyui/src/index.ts
   ├─ runCli(config, args)          spawn(comfyuiBin, ['--json','--dir',workspaceDir, ...args])
@@ -55,7 +55,7 @@ dsh-comfyui/src/index.ts
 不变量（invariants）：
 1. **I1 一律走 CLI**：本插件不得直接对 ComfyUI HTTP API 发请求——所有能力经 `runCli` 转达（可用源码 grep `http` / `fetch` 判真假：`src/index.ts` 内无网络调用）。
 2. **I2 离线不抛异常**：服务器离线/CLI 缺失时，工具返回 `{ok:false, error}`；`comfy_status` 在离线时返回 `ok:false` 且 `status` 保留 CLI 原始 JSON。
-3. **I3 工具数固定为 14**：`comfy_status/start/stop/workflows/submit/run/task/queue/models/free/upload/templates/nodes/logs`——数量可被 `toolface`/工具列表测量。
+3. **I3 工具数固定为 15**：`comfy_status/start/stop/workflows/submit/run/task/queue/models/free/upload/templates/nodes/logs`，外加 `comfy_anima`——数量可被 `toolface`/工具列表测量。`comfy_anima` 是 **Anima 生图直提**：读现役工作流的 `workflow.json`，把 prompt / 尺寸 / 步数 / 种子 / 基模 / LoRA 链注入后直接 POST `/prompt`，不经通用 `comfy_submit` 的模板参数。
 4. **I4 启动必有落盘日志**：`comfy_start` 每次运行都会向 `<comfyuiDir>/.dsh-comfyui-startup.log` 追加（除非目录不可写），可 `tail` 判「是不是它拉起来的」。
 
 ## 4 · 契约
