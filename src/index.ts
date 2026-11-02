@@ -341,6 +341,9 @@ export function apply(ctx: Context, config: Config): void {
           url: { type: 'string' },
           status: { type: 'json' },
           error: { type: 'string' },
+          // 启动成功且 venv 被自动修复时回这句（:410 的真实返回路径）。
+          // 缺它会走到 additionalProperties:false 上——而那正是「venv 刚坏过」的时刻。
+          note: { type: 'string' },
         },
       },
       render: (_a: unknown, v: any) => [{ type: 'text', text: v.ok ? 'ComfyUI 已启动：' + String(v.url) + (v.pid !== undefined ? '（pid ' + v.pid + '）' : '') : '启动失败：' + String(v.error ?? '').slice(0, 120) }],
