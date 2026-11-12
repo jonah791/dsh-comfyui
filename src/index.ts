@@ -202,6 +202,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_anima：Anima 直提（绕过 CLI schema 层） ----------
   ctx.tools.register(defineTool({
     name: 'comfy_anima',
+    deferLoading: true,
     description: 'Anima 生图直提：读现役工作流的 workflow.json，把 prompt / 尺寸 / 步数 / 种子 / 基模 / LoRA 链注入后直接 POST /prompt（不走 comfyui-skill CLI —— 時雨流没有 schema.json，CLI 注入不了参数）。参数一律从工作流自身取，只覆盖本工具显式给到的字段，因此主人换基模、删模型都不会让本工具腐化。返回 prompt_id，用 comfy_task 轮询结果。',
     parameters: {
       positive: { type: 'string', description: '正向 prompt（Anima 混合格式：质量词组 + @画师 + tags + 2-4 句自然语言）', required: true },
@@ -303,6 +304,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_status：服务器状态 + 资源 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_status',
+    deferLoading: true,
     description: 'ComfyUI 服务器状态：在线/离线、URL、VRAM/RAM/GPU 资源（stats）。生图前先查，防提交到离线服务器。',
     parameters: {
       withStats: { type: 'boolean', description: '附带资源统计（VRAM/RAM/GPU，缺省 false 只查状态）' },
@@ -330,6 +332,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_start：启动 ComfyUI 服务器 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_start',
+    deferLoading: true,
     description: '启动 ComfyUI 服务器（后台 detached 进程，不随 web 退出）：spawn python main.py --listen 127.0.0.1 --port 8300，轮询 system_stats 直到在线（最长 300s，冷启动需 2-4 分钟；超时后进程继续启动，可用 comfy_status 复查）。已在线则直接返回。',
     parameters: {},
     output: {
@@ -426,6 +429,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_stop：停止 ComfyUI 服务器（对称于 comfy_start） ----------
   ctx.tools.register(defineTool({
     name: 'comfy_stop',
+    deferLoading: true,
     description: '停止 ComfyUI 服务器：按端口找到监听进程并 taskkill /F。需先 comfy_status 确认在线。',
     parameters: {},
     output: {
@@ -479,6 +483,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_workflows：工作流列表/详情 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_workflows',
+    deferLoading: true,
     description: '列出可用工作流（含参数 schema）或查看单个工作流详情。ID 格式 <server>/<workflow>（如 local/anima-v2-timeai-core）。',
     parameters: {
       id: { type: 'string', description: '工作流 ID（缺省=列出全部）' },
@@ -545,6 +550,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_submit：提交工作流（非阻塞） ----------
   ctx.tools.register(defineTool({
     name: 'comfy_submit',
+    deferLoading: true,
     description: '提交工作流到 ComfyUI 队列（非阻塞，立即返回 prompt_id）。args 为工作流参数 JSON（如 {"prompt": "...", "seed": 123, "width": 920}）。用 comfy_task 查结果。',
     parameters: {
       id: { type: 'string', required: true, description: '工作流 ID（如 local/anima-v2-timeai-core）' },
@@ -572,6 +578,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_run：执行工作流（阻塞轮询） ----------
   ctx.tools.register(defineTool({
     name: 'comfy_run',
+    deferLoading: true,
     description: '执行工作流并等待完成（阻塞，最长 timeoutMs）。返回最终状态与输出结果。长任务建议用 comfy_submit + comfy_task 轮询。',
     parameters: {
       id: { type: 'string', required: true, description: '工作流 ID' },
@@ -601,6 +608,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_task：任务状态/取消/历史 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_task',
+    deferLoading: true,
     description: '任务管理：status=查询执行状态与输出（prompt_id）；cancel=取消任务；history=最近任务列表。',
     parameters: {
       action: { type: 'string', required: true, description: 'status | cancel | history' },
@@ -631,6 +639,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_queue：队列管理 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_queue',
+    deferLoading: true,
     description: 'ComfyUI 队列：list=查看运行中/排队任务；clear=清空排队。',
     parameters: {
       action: { type: 'string', required: true, description: 'list | clear' },
@@ -659,6 +668,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_models：模型列表 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_models',
+    deferLoading: true,
     description: 'ComfyUI 模型列表：不传 folder = 所有模型文件夹；传 folder（checkpoints/loras/vae/...）= 该文件夹模型。',
     parameters: {
       folder: { type: 'string', description: '模型文件夹（如 checkpoints、loras）' },
@@ -685,6 +695,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_free：释放显存 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_free',
+    deferLoading: true,
     description: '释放 ComfyUI GPU 显存并卸载模型（长任务/换模型前调用，防 OOM）。',
     parameters: {},
     output: {
@@ -709,6 +720,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_upload：上传文件到 ComfyUI ----------
   ctx.tools.register(defineTool({
     name: 'comfy_upload',
+    deferLoading: true,
     description: '上传文件到 ComfyUI 服务器（图片/音频/视频等），用于工作流输入。可从本地路径上传，或用 --from-output 链接上一次工作流输出。需服务器在线。',
     parameters: {
       filePath: { type: 'string', required: true, description: '本地文件路径' },
@@ -737,6 +749,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_templates：工作流模板 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_templates',
+    deferLoading: true,
     description: '发现 ComfyUI 工作流模板和子图：list=列出可用模板。需服务器在线。',
     parameters: {
       action: { type: 'string', description: 'list=列出模板（缺省）' },
@@ -763,6 +776,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_nodes：节点发现 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_nodes',
+    deferLoading: true,
     description: '发现 ComfyUI 可用节点：list=列出所有节点类型及其输入参数。需服务器在线。',
     parameters: {
       action: { type: 'string', description: 'list=列出节点（缺省）' },
@@ -789,6 +803,7 @@ export function apply(ctx: Context, config: Config): void {
   // ---------- comfy_logs：服务器日志 ----------
   ctx.tools.register(defineTool({
     name: 'comfy_logs',
+    deferLoading: true,
     description: '查看 ComfyUI 服务器日志：show=显示最近的 ComfyUI 日志输出。需服务器在线。',
     parameters: {},
     output: {
