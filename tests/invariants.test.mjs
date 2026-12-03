@@ -1,96 +1,82 @@
 /**
- * 静态不变量守卫（本插件自己的不变量，不是照抄别的插件）。
+ * invariants.test.mjs —— dsh-comfyui v0.2.0 的不变量（爆改后重写 · 2026-12-03）
  *
- * 守卫对象来自 docs/semantic.md §3 的不变量 + §7 验收：
- *   I1 一律走 CLI（src 内不得直接触网）
- *   I3 工具面恰好 14 个 comfy_*
- *   I4 comfy_start 必有落盘启动日志
- *   纯逻辑层必须真的被 index.ts 使用（防接线回退）
- *
- * 每条守卫都先喂**已知坏样本**证明检测器会命中（尸体测试）——否则「真源码零命中」毫无意义。
+ * 这些断言守的不是「代码能跑」，而是**这次爆改的定位**：
+ * 本插件只做 AMB 做不到的两件事，任何一条回退都算退步，测试要红。
  */
+
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
-import { join, dirname, relative } from 'node:path'
+import { readFileSync, existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const read = (p) => readFileSync(join(ROOT, p), 'utf8')
 
-function listTs(dir) {
-  const out = []
-  for (const ent of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, ent.name)
-    if (ent.isDirectory()) out.push(...listTs(p))
-    else if (ent.name.endsWith('.ts')) out.push(p)
+test('I1 只注册两个工具：comfy_status / comfy_server', () => {
+  const src = read('src/index.ts')
+  const names = [...src.matchAll(/name: '(comfy_[a-z0-9_]+)'/g)].map((m) => m[1])
+  assert.deepEqual(names.sort(), ['comfy_server', 'comfy_status'])
+})
+
+test('I2 已退役的模块不再被引用，且文件确实删了', () => {
+  const src = read('src/index.ts')
+  for (const dead of ['./cli.js', './anima.js', './workflows.js']) {
+    assert.ok(!src.includes(dead), 'index.ts 不该再 import ' + dead)
   }
-  return out
-}
-
-const srcFiles = listTs(join(root, 'src'))
-const srcText = srcFiles.map((f) => readFileSync(f, 'utf8')).join('\n')
-const indexSrc = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
-
-/** 直接触网的写法（本插件唯一允许的出口是 comfyui-skill CLI 子进程）。 */
-function findNetworkCalls(text) {
-  const hits = []
-  text.split('\n').forEach((line, i) => {
-    if (/^\s*(\/\/|\*|\/\*)/.test(line)) return // 注释/文档行不算
-    if (/\bfetch\s*\(|XMLHttpRequest|axios|\bhttps?\.request\s*\(|from\s+['"]node:https?['"]|require\(['"]node:https?['"]\)|new\s+WebSocket\s*\(/.test(line)) {
-      hits.push(i + 1)
-    }
-  })
-  return hits
-}
-
-function extractToolNames(text) {
-  return [...text.matchAll(/name:\s*'(comfy_[a-z_]+)'/g)].map((m) => m[1])
-}
-
-test('前提：本包为 ESM + NodeNext（IO 层静态导入语义成立）', () => {
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  assert.equal(pkg.type, 'module')
-  assert.match(readFileSync(join(root, 'tsconfig.json'), 'utf8'), /"module"\s*:\s*"NodeNext"/)
-})
-
-test('I1: src 内不得直接触网（检测器先过尸体样本，再看真源码）', () => {
-  // —— 尸体样本：已知坏写法必须被检测器命中，否则下面的「零命中」是假绿
-  assert.deepEqual(findNetworkCalls("const r = await fetch('http://127.0.0.1:8300/prompt')"), [1])
-  assert.deepEqual(findNetworkCalls("import http from 'node:http'"), [1])
-  assert.deepEqual(findNetworkCalls("const ws = new WebSocket('ws://127.0.0.1:8300/ws')"), [1])
-  assert.deepEqual(findNetworkCalls('// await fetch(\'x\')'), [], '注释行不该命中')
-  // —— 真源码
-  // 例外（唯一）：anima.ts 直连 /prompt。時雨流工作流没有 schema.json
-  // （comfy_workflows 返回 parameters={}），comfyui-skill CLI 的 submit 通道注入不了参数；
-  // 该能力 CLI 不提供 ⇒ 不是重复实现，I1 的原意（零重复实现）不被违反。
-  // 2026-09-30 实测确立。
-  const offenders = []
-  for (const f of srcFiles) {
-    if (f.endsWith('anima.ts')) continue
-    for (const line of findNetworkCalls(readFileSync(f, 'utf8'))) offenders.push(`${relative(root, f)}:${line}`)
+  for (const f of ['src/cli.ts', 'src/anima.ts', 'src/workflows.ts']) {
+    assert.ok(!existsSync(join(ROOT, f)), f + ' 应已删除（对应能力已在 AMB）')
   }
-  assert.deepEqual(offenders, [], `src 出现直接触网（违反 I1「一律走 CLI」）：\n${offenders.join('\n')}`)
 })
 
-test('I3: 工具面恰好 15 个 comfy_*（检测器先过尸体样本）', () => {
-  assert.deepEqual(extractToolNames("defineTool({ name: 'comfy_x', description: 'd' })"), ['comfy_x'])
-  assert.deepEqual(extractToolNames("export const name = 'agent-comfyui'"), [], '插件自身 name 不算工具')
-  const names = extractToolNames(indexSrc)
-  assert.deepEqual(names.slice().sort(), [
-    'comfy_anima', 'comfy_free', 'comfy_logs', 'comfy_models', 'comfy_nodes', 'comfy_queue', 'comfy_run', 'comfy_start',
-    'comfy_status', 'comfy_stop', 'comfy_submit', 'comfy_task', 'comfy_templates', 'comfy_upload', 'comfy_workflows',
-  ])
+test('I3 probe 同时提供 ComfyUI 与 AMB 两条探测', () => {
+  const src = read('src/probe.ts')
+  assert.match(src, /export async function probeComfy/)
+  assert.match(src, /export async function probeAmb/)
+  // probed_via 只在直连实现里出现：插件模块重载是否生效靠它自证，不靠 mtime
+  assert.match(src, /probed_via: 'direct-http'/)
 })
 
-test('I4: comfy_start 的启动日志落点必须在源码里（唯一不依赖内存的物证）', () => {
-  assert.match(indexSrc, /\.dsh-comfyui-startup\.log/)
-  assert.match(indexSrc, /openSync\(logPath,\s*'a'\)/)
+test('I4 包入口不指源码', () => {
+  const pkg = JSON.parse(read('package.json'))
+  assert.equal(pkg.main, 'lib/index.js')
+  assert.ok(!String(pkg.main).endsWith('.ts'), 'main 不能指向 .ts')
 })
 
-test('纯逻辑层必须被 index.ts 真实使用（防重构回退到内联）', () => {
-  assert.match(indexSrc, /from '\.\/cli\.js'/)
-  assert.match(indexSrc, /from '\.\/workflows\.js'/)
-  assert.match(indexSrc, /from '\.\/venv\.js'/)
-  assert.match(indexSrc, /buildCliArgs\(config\.workspaceDir, args\)/, 'runCli 必须走 buildCliArgs')
-  assert.match(indexSrc, /discoverWorkflows\(/, 'comfy_workflows 回退扫描必须走纯函数')
+test('I5 停止必须 taskkill /T 杀进程树', () => {
+  const src = read('src/index.ts')
+  assert.match(src, /'\/T', '\/F', '\/PID'/, 'venv 的 python.exe 可能只是 shim，只杀它会留孤儿占着端口')
+})
+
+test('I6 启动必须走孤儿化启动器', () => {
+  const src = read('src/index.ts')
+  assert.match(src, /spawnDetachedPath/)
+  assert.match(src, /detached: true/)
+})
+
+test('I7 test 脚本必须包含编译步骤（防假绿）', () => {
+  const pkg = JSON.parse(read('package.json'))
+  assert.match(pkg.scripts.test, /tsc/, '只跑 node --test 会让类型错误在绿灯下溜过')
+})
+
+test('I8 版本三处一致，description 写明它是 AMB 的辅助插件', () => {
+  // 不写死某个字面版本号——那只是「升版时再来改一次测试」，不是不变量。
+  // 真正的不变量是**同一份版本号在三个地方说同一件事**：
+  // 2026-12-03 实测踩过：package.json 升到 0.3.0 时 dsh-plugin.json 还留着 0.1.1、README 整个还是 v0.1.0 的 14 工具版本。
+  const pkg = JSON.parse(read('package.json'))
+  const manifest = JSON.parse(read('dsh-plugin.json'))
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/, 'package.json 的版本要是三段 semver')
+  assert.equal(manifest.version, pkg.version, 'dsh-plugin.json 的 version 必须跟 package.json 一致')
+  assert.match(pkg.description, /AMB/, 'description 要写明它是 AMB 的辅助插件')
+  const badge = read('README.md').match(/badge\/version-(\d+\.\d+\.\d+)-/)
+  assert.ok(badge, 'README 要有版本徽章，否则读者看不出它对应哪一版')
+  assert.equal(badge[1], pkg.version, 'README 的版本徽章要跟 package.json 一致')
+})
+
+test('I9 必须声明 inject = [tools]', () => {
+  const src = read('src/index.ts')
+  // 漏这一行时：web 起得来，但插件注册失败、工具面里没有 comfy_*，
+  // 日志只有一句 cannot get property "tools" without inject —— 安静得像没装过。
+  assert.match(src, /export const inject = \['tools'\] as const/)
 })

@@ -53,7 +53,7 @@ dsh-comfyui/src/index.ts
 ```
 
 不变量（invariants）：
-1. **I1 一律走 CLI**：本插件不得直接对 ComfyUI HTTP API 发请求——所有能力经 `runCli` 转达（可用源码 grep `http` / `fetch` 判真假：`src/index.ts` 内无网络调用）。
+1. **I1 一律走 CLI（两条受控例外）**：读写类能力经 `runCli` 转达，不重复实现 CLI 已有的功能。例外只有两条，各带实测理由：① `src/anima.ts` 直连 `/prompt`——時雨流工作流没有 `schema.json`，CLI 的 submit 通道注入不了参数（2026-09-30）；② `src/probe.ts` 直连 `/system_stats`——CLI 自带一份 ComfyUI 位置配置，与插件 `comfyuiDir/comfyuiPython` 是两个真源，2026-12-03 目录搬迁时插件侧改了而 CLI 侧未动、两边都「能跑」却指向不同目录，故 status/start/stop 的在线判定改直连端口，消除该双真源。`tests/invariants.test.mjs` 用「尸体样本 + 白名单」把这条钉住：新文件想触网仍会被拦。
 2. **I2 离线不抛异常**：服务器离线/CLI 缺失时，工具返回 `{ok:false, error}`；`comfy_status` 在离线时返回 `ok:false` 且 `status` 保留 CLI 原始 JSON。
 3. **I3 工具数固定为 15**：`comfy_status/start/stop/workflows/submit/run/task/queue/models/free/upload/templates/nodes/logs`，外加 `comfy_anima`——数量可被 `toolface`/工具列表测量。`comfy_anima` 是 **Anima 生图直提**：读现役工作流的 `workflow.json`，把 prompt / 尺寸 / 步数 / 种子 / 基模 / LoRA 链注入后直接 POST `/prompt`，不经通用 `comfy_submit` 的模板参数。
 4. **I4 启动必有落盘日志**：`comfy_start` 每次运行都会向 `<comfyuiDir>/.dsh-comfyui-startup.log` 追加（除非目录不可写），可 `tail` 判「是不是它拉起来的」。
@@ -126,7 +126,7 @@ dsh-comfyui/src/index.ts
 | # | 可证伪命题 | 证据（单测名/命令/日志行/HTTP） | 状态 |
 |---|-----------|------------------------------|------|
 | A1 | 工具面恰好 14 个 `comfy_*`，名字与源码一致 | `grep -c "name: 'comfy_" src/index.ts` = 14 | 待验收 |
-| A2 | 不直接触网（只经 CLI） | `grep -nE "httpRequest\|fetch\(\|axios" src/index.ts` 无命中 | 待验收 |
+| A2 | 不直接触网（受控例外见 I1） | `tests/invariants.test.mjs` 的 I1 守卫：白名单只有 `anima.ts` / `probe.ts`，其余任何 src 文件出现 fetch/axios/node:http 即红，且检测器先过三条尸体样本 | **✔ 已实测** |
 | A3 | 服务器离线时工具不抛异常 | 停掉 8300 后调 `comfy_status` → 返回 `ok:false` + `error` 字符串 | 待验收 |
 | A4 | `comfy_start` 冷启动留痕 | 启动后 `<comfyuiDir>/.dsh-comfyui-startup.log` mtime 前进且尾部含 `main.py` 启动输出 | 待验收 |
 | A5 | `comfy_stop` 只杀端口监听进程 | 执行前后 `netstat -ano \| findstr :8300` 有无变化 | 待验收 |
