@@ -23,9 +23,27 @@ export interface AmbAsked {
   id: string
 }
 
+/**
+ * 他在工作台里对某个提问的选择。
+ *
+ * ⚠ **`get_situation` 返回的 `user_answers` 是消费式的**（2026-12-03 实测）：
+ * 连调两次，第一次带 `user_answers`、第二次就没有了。也就是说这个「只读」入口
+ * 会**把答案读走**。后果很重：插件每 20 秒调一次，就等于把他点的每个选项都吃掉，
+ * 而只看 `asked.id` 的判据永远看不见它们——他点了「存搭配」，我什么都没收到。
+ * 所以读到就必须**立刻转达**，不能等下一次。
+ */
+export interface AmbUserAnswer {
+  panel: string
+  question: string
+  choice: string[]
+  labels: string[]
+}
+
 /** `get_situation` 里本模块关心的那一层（其余字段不取，避免绑死它的完整形状）。 */
 export interface AmbSituation {
   asked?: AmbAsked
+  /** 他刚点的选项；因为读一次就消失，读到即要处理。 */
+  answers: AmbUserAnswer[]
   taskTitle?: string
   taskId?: string
 }
@@ -35,7 +53,7 @@ export function parseSituation(raw: unknown): AmbSituation | undefined {
   if (raw === null || typeof raw !== 'object') return undefined
   const obj = raw as Record<string, unknown>
   const task = obj.task
-  const out: AmbSituation = {}
+  const out: AmbSituation = { answers: [] }
   if (task !== null && typeof task === 'object') {
     const t = task as Record<string, unknown>
     if (typeof t.id === 'string' && t.id !== '') out.taskId = t.id
@@ -53,38 +71,88 @@ export function parseSituation(raw: unknown): AmbSituation | undefined {
       }
     }
   }
+  // user_answers 在顶层（不在 task 里）
+  const list = obj.user_answers
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (item === null || typeof item !== 'object') continue
+      const a = item as Record<string, unknown>
+      const choice = Array.isArray(a.choice) ? a.choice.filter((x): x is string => typeof x === 'string') : []
+      const labels = Array.isArray(a.labels) ? a.labels.filter((x): x is string => typeof x === 'string') : []
+      // 没有 label 也没有 choice 的回答等于没内容——转达它只会让我困惑
+      if (labels.length === 0 && choice.length === 0) continue
+      out.answers.push({
+        panel: typeof a.panel === 'string' ? a.panel : '',
+        question: typeof a.question === 'string' ? a.question : '',
+        choice,
+        labels,
+      })
+    }
+  }
   return out
 }
 
+/** 一次轮询的裁决结果。 */
+export type RemindDecision =
+  | { remind: false; baseline: string | undefined }
+  | { remind: true; baseline: string | undefined; kind: 'message'; asked: AmbAsked }
+  | { remind: true; baseline: string | undefined; kind: 'answer'; answers: AmbUserAnswer[] }
+
 /**
- * 判定这次轮询是否该提醒。纯函数，三条规则各有事故来源：
+ * 判定这次轮询是否该提醒。纯函数，四条规则各有来源：
  *
- * ① `asked` 不存在 → 不提醒（他还没说过话）
- * ② `baseline` 为 undefined → **只记基线，不提醒**。插件刚起来时 AMB 里那句是**旧的**；
+ * ① **`answers` 非空 → 立刻提醒**，且优先于一切。`user_answers` 是**消费式**的
+ *    （2026-12-03 实测：连调两次，第二次就没有了）——读到不转达就等于把它吃掉。
+ *    天然去重：转达后 AMB 那边已清空，下一轮读不到，不会重复。
+ * ② `asked` 不存在 → 不提醒（他还没说过话）
+ * ③ `baseline` 为 undefined → **只记基线，不提醒**。插件刚起来时 AMB 里那句是**旧的**；
  *    若把它当新消息，每次重启都会重放一遍同一句话（噪音，且会让我误以为他又说了）。
- * ③ `asked.id === baseline` → 不提醒。id 是 AMB 给的稳定标识，比时间戳可靠。
+ * ④ `asked.id === baseline` → 不提醒。id 是 AMB 给的稳定标识，比时间戳可靠。
  *
+ * @param situation - 本轮读到的现场
  * @param baseline - 上一轮记下的 asked id；undefined 表示尚未建立基线
- * @returns 该提醒则回 `{ remind: true }`，否则回新的基线值
+ * @returns 裁决；`remind: true` 时带 `kind` 区分是打字还是点选
  */
-export function decideRemind(
-  situation: AmbSituation | undefined,
-  baseline: string | undefined,
-): { remind: false; baseline: string | undefined } | { remind: true; baseline: string; asked: AmbAsked } {
-  const asked = situation?.asked
+export function decideRemind(situation: AmbSituation | undefined, baseline: string | undefined): RemindDecision {
+  if (situation === undefined) return { remind: false, baseline }
+  // 纯函数边界：调用方可能是手写样本或旧形状，不假设 answers 一定存在
+  const answers = Array.isArray(situation.answers) ? situation.answers : []
+  if (answers.length > 0) {
+    return { remind: true, baseline, kind: 'answer', answers }
+  }
+  const asked = situation.asked
   if (asked === undefined) return { remind: false, baseline }
   if (baseline === undefined) return { remind: false, baseline: asked.id }
   if (asked.id === baseline) return { remind: false, baseline: asked.id }
-  return { remind: true, baseline: asked.id, asked }
+  return { remind: true, baseline: asked.id, kind: 'message', asked }
 }
 
-/** 注入到会话里的那段文字。**只转达，不替他解释**——他要的是提醒，不是摘要。 */
+/** 注入到会话里的那段文字（他说的话）。**只转达，不替他解释**——他要的是提醒，不是摘要。 */
 export function reminderText(asked: AmbAsked, taskTitle?: string): string {
   const where = taskTitle === undefined ? 'AMB 的 AI 工作台' : 'AMB 的 AI 工作台（任务：' + taskTitle + '）'
   const tail = asked.what === 'answer' ? '（这是他对某个提问的选择）' : ''
   return (
     '【AMB 提醒】' + where + ' 里他刚说了：\n\n' + asked.text + tail +
     '\n\n用 mcp__amb__get_situation 看现场，用 mcp__amb__get_answers 取他选了什么。'
+  )
+}
+
+/**
+ * 注入到会话里的那段文字（他点的选项）。
+ *
+ * 与 {@link reminderText} 分开，因为**后面那句提醒不一样**：打字可以靠 `asked` 再读一次，
+ * 而面板答案被 `get_situation` 读过就没了——这次没抓住就真的丢了。
+ */
+export function answerReminderText(answers: readonly AmbUserAnswer[], taskTitle?: string): string {
+  const where = taskTitle === undefined ? 'AMB 的 AI 工作台' : 'AMB 的 AI 工作台（任务：' + taskTitle + '）'
+  const lines = answers.map((a) => {
+    const what = a.labels.length > 0 ? a.labels.join('、') : a.choice.join('、')
+    const question = a.question === '' ? '' : '（回答提问「' + a.question + '」）'
+    return '· ' + what + question
+  })
+  return (
+    '【AMB 提醒】' + where + ' 里他刚点了选项：\n\n' + lines.join('\n') +
+    '\n\n用 mcp__amb__get_situation 看现场。⚠ 这条答案读过就被 AMB 消费掉了，别指望再读到一次。'
   )
 }
 

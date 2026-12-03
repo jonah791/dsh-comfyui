@@ -30,7 +30,7 @@ import { existsSync, openSync, closeSync, readFileSync, statfsSync } from 'node:
 import { join } from 'node:path'
 import { probeComfy, probeAmb, probeQueue, vramOf } from './probe.js'
 import { pyvenvCfgPath, parsePyvenvHome, basePythonPath } from './venv.js'
-import { fetchSituation, decideRemind, reminderText } from './amb.js'
+import { fetchSituation, decideRemind, reminderText, answerReminderText } from './amb.js'
 
 /**
  * 注册本插件自己的消息来源 kind。
@@ -554,9 +554,16 @@ export function apply(ctx: Context, config: Config): void {
         baseline = decision.baseline
         if (!decision.remind) return
 
+        // 两种来源要分开渲染：他打的字可以再读一次，他点的选项读过就被 AMB 消费掉了——
+        // 抓不住就真的丢了（2026-12-03 实测：他点了「存搭配」，而我只看 asked.id，什么都没收到）
+        const text = decision.kind === 'answer'
+          ? answerReminderText(decision.answers, situation.taskTitle)
+          : reminderText(decision.asked, situation.taskTitle)
+        const brief = text.slice(0, 120)
+
         const sid = pickSession()
         if (sid === undefined) {
-          logger.warn('AMB 有新消息但找不到可投递的顶层会话：' + decision.asked.text.slice(0, 120))
+          logger.warn('AMB 有新动静但找不到可投递的顶层会话：' + brief)
           return
         }
         const agent = ((): ReturnType<typeof ctx.agents.get> | undefined => {
@@ -567,16 +574,16 @@ export function apply(ctx: Context, config: Config): void {
           }
         })()
         if (agent === undefined) {
-          logger.warn('AMB 有新消息但会话 ' + sid + ' 拿不到 agent')
+          logger.warn('AMB 有新动静但会话 ' + sid + ' 拿不到 agent：' + brief)
           return
         }
         agent.steer(createUserMessage({
-          content: [{ type: 'text', text: reminderText(decision.asked, situation.taskTitle) }],
+          content: [{ type: 'text', text }],
           // 这个 source 不是装饰：它让这条消息**不被当成真实用户输入**，
           // 于是 lastRealUserAt 不会因为它把会话排到最前（否则提醒会自己把投递目标拉偏）
           source: { kind: 'dsh-comfyui-amb' },
         }))
-        logger.info('AMB 消息已转达到会话 ' + sid + '（' + String(decision.asked.text.length) + ' 字）')
+        logger.info('AMB ' + (decision.kind === 'answer' ? '选项' : '消息') + '已转达到会话 ' + sid + '（' + String(text.length) + ' 字）')
       } catch (e) {
         // 定时器回调里逃逸的异常会杀死宿主 web 进程（dsh-agent-cluster 2026-09-14 真实事故：
         // 消息到达 1 秒后进程消失，轨迹里连一条错误都没留下）。这里必须全吞并留痕。

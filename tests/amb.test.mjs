@@ -9,7 +9,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseSituation, decideRemind, reminderText } from '../lib/amb.js'
+import { parseSituation, decideRemind, reminderText, answerReminderText } from '../lib/amb.js'
 
 // ---------- parseSituation ----------
 
@@ -102,4 +102,82 @@ test('reminderText 对 answer 型补一句说明（它和打字不是一回事�
   const t = reminderText({ what: 'answer', text: '选第二张', id: 'a1' }, undefined)
   assert.match(t, /选第二张/)
   assert.match(t, /选择/)
+})
+
+// ---------- 面板答案（user_answers）----------
+// 这一组是 2026-12-03 的真实漏报修出来的：他在工作台点了「存搭配」，插件什么都没收到，
+// 因为判据只看 asked.id，而点选走的是 user_answers 这条独立的、且**读一次就消失**的路。
+
+test('parseSituation 解析顶层 user_answers（它在顶层，不在 task 里）', () => {
+  const s = parseSituation({
+    task: { asked: { what: 'message', text: '继续', id: 'a1' } },
+    user_answers: [{ panel: 'p9', question: 'answer', choice: ['o1'], labels: ['存搭配（我建议这个）'] }],
+  })
+  assert.equal(s.answers.length, 1)
+  assert.deepEqual(s.answers[0].labels, ['存搭配（我建议这个）'])
+  assert.deepEqual(s.answers[0].choice, ['o1'])
+  assert.equal(s.answers[0].panel, 'p9')
+})
+
+test('parseSituation 无 user_answers 时给空数组（不是 undefined，调用方不必再判空）', () => {
+  assert.deepEqual(parseSituation({ task: {} }).answers, [])
+  assert.deepEqual(parseSituation({}).answers, [])
+})
+
+test('parseSituation 丢掉空回答（没 label 也没 choice 的转达过去只会让我困惑）', () => {
+  const s = parseSituation({ user_answers: [{ panel: 'p1', question: 'q' }, { labels: ['有用'] }] })
+  assert.equal(s.answers.length, 1)
+  assert.deepEqual(s.answers[0].labels, ['有用'])
+})
+
+test('decideRemind 面板答案优先于 asked，且不需要基线', () => {
+  const sit = {
+    asked: { what: 'message', text: '继续', id: 'a1' },
+    answers: [{ panel: 'p9', question: 'answer', choice: ['o1'], labels: ['存搭配'] }],
+  }
+  const r = decideRemind(sit, 'a1') // asked 没变，但答案在 ⇒ 必须提醒
+  assert.equal(r.remind, true)
+  assert.equal(r.kind, 'answer')
+  assert.equal(r.answers[0].labels[0], '存搭配')
+})
+
+test('decideRemind 首批启动时读到面板答案也要提醒（它读过就没了，没有「基线」这回事）', () => {
+  const sit = { answers: [{ panel: 'p9', question: 'answer', choice: ['o1'], labels: ['存搭配'] }] }
+  assert.equal(decideRemind(sit, undefined).remind, true)
+})
+
+test('decideRemind answers 为空数组时回落到 asked 判据', () => {
+  const sit = { answers: [], asked: { what: 'message', text: '再来一张', id: 'a2' } }
+  const r = decideRemind(sit, 'a1')
+  assert.equal(r.remind, true)
+  assert.equal(r.kind, 'message')
+})
+
+test('decideRemind 缺 answers 字段的旧形状不抛（纯函数边界不信任外部形状）', () => {
+  assert.doesNotThrow(() => decideRemind({ asked: { what: 'message', text: 'x', id: 'a1' } }, 'a1'))
+  assert.equal(decideRemind({ asked: { what: 'message', text: 'x', id: 'a1' } }, 'a1').remind, false)
+})
+
+test('answerReminderText 带上他选的原文与那句提问', () => {
+  const t = answerReminderText(
+    [{ panel: 'p9', question: 'AMB 摸完了，接下来做哪个？', choice: ['o1'], labels: ['存搭配（我建议这个）'] }],
+    '出图',
+  )
+  assert.match(t, /存搭配（我建议这个）/)
+  assert.match(t, /AMB 摸完了/)
+  assert.match(t, /出图/)
+  assert.match(t, /消费/) // 必须提醒我自己：这条答案不会再出现第二次
+})
+
+test('answerReminderText 多个答案逐条列出', () => {
+  const t = answerReminderText(
+    [
+      { panel: 'p1', question: 'q1', choice: ['a'], labels: ['第一项'] },
+      { panel: 'p2', question: 'q2', choice: ['b'], labels: ['第二项'] },
+    ],
+    undefined,
+  )
+  assert.match(t, /第一项/)
+  assert.match(t, /第二项/)
+  assert.doesNotMatch(t, /undefined/)
 })
