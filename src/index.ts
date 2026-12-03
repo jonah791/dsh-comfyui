@@ -65,10 +65,28 @@ export interface Config {
   comfyuiPort: number
   /** 孤儿化启动器（切断父链，web 重启不连带杀掉 ComfyUI）；空串 = 直接 spawn */
   spawnDetachedPath: string
-  /** 轮询 AMB 里他有没有新消息的间隔（ms）；0 = 关掉提醒，只留工具 */
+  /**
+   * 轮询间隔（ms）。**默认 0 = 关闭**。
+   *
+   * 为什么默认关：AMB 按 User-Agent 区分 AI 客户端并各给一套任务空间（2026-12-03 实测：
+   * `UA=node` / `UA=curl` / DSH 的 MCP 客户端各拿到不同 `task.id`，四次稳定复现）。
+   * 本插件的裸 fetch 是**第二个客户端**，不带 `ambTaskId` 时读到的永远是它自己那个空任务
+   * ——「提醒」会安静地什么也不做，却让人以为机制在工作。那比没有更糟。
+   *
+   * 默认关掉不是放弃，是**不假装**：真要开，必须同时给 `ambTaskId`。
+   */
   ambPollMs: number
   /** 提醒投到哪个会话；空串 = 自动选「最近有真实用户输入的顶层会话」 */
   ambTargetSession: string
+  /**
+   * 要读的 AMB 任务 id（形如 `1796287252_fdeb4ad3`），空串 = 不轮询。
+   *
+   * 从哪拿：宿主的 MCP 客户端（就是调用 `mcp__amb__*` 工具那条路）返回的 `task.id`
+   * 才是他的任务。把它填进来，插件才读得到东西。
+   * ⚠ 任务 id 会随新任务变——变了之后插件读不到，表现为 `get_situation` 返回的 `task.id`
+   * 与这里不一致（插件据此只告警一次，不会刷屏）。
+   */
+  ambTaskId: string
 }
 
 export const Config: z<Config> = z.object({
@@ -76,8 +94,9 @@ export const Config: z<Config> = z.object({
   comfyuiPython: z.string().default('E:/alice/comfyui/.venv/Scripts/python.exe'),
   comfyuiPort: z.number().default(8300),
   spawnDetachedPath: z.string().default('E:/alice/self-plugins/dsh-agent-nodeforge/scripts/spawn-detached.mjs'),
-  ambPollMs: z.number().default(20000),
+  ambPollMs: z.number().default(0),
   ambTargetSession: z.string().default(''),
+  ambTaskId: z.string().default(''),
 })
 
 /** Cordis 注入的 logger（与旧版同一形状）。 */
@@ -382,6 +401,7 @@ export function apply(ctx: Context, config: Config): void {
           pid: { type: 'number' },
           amb_online: { type: 'boolean' },
           amb_error: { type: 'string' },
+          amb_poll: { type: 'string' },
           python_ok: { type: 'boolean' },
           python_reason: { type: 'string' },
           hint: { type: 'string' },
@@ -402,6 +422,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (v.disk_free_gb !== undefined) lines.push('  模型盘空闲 ' + String(v.disk_free_gb) + ' GB')
         lines.push(v.amb_online === true ? '  AMB 应答正常' : '  AMB 未应答' + (v.amb_error !== undefined ? '（' + String(v.amb_error) + '）' : ''))
+        if (v.amb_poll !== undefined) lines.push('  提醒 ' + String(v.amb_poll))
         if (v.pid !== undefined) lines.push('  端口由 pid ' + String(v.pid) + ' 监听')
         if (v.version_drift !== undefined) lines.push('  ⚠ 包版本不一致：' + String(v.version_drift))
         if (v.python_ok === false) lines.push('  ⚠ python 环境：' + String(v.python_reason ?? ''))
@@ -438,6 +459,18 @@ export function apply(ctx: Context, config: Config): void {
         hint = '队列里已有 ' + String(queue.pending) + ' 个任务在等——现在提交会排在它们后面。'
       }
 
+      // 自证：轮询到底开没开、读的是哪个任务。2026-12-03 我曾拿「web 进程连 8300」当它在跑的
+      // 证据（那其实是宿主的 MCP 客户端），据此说过一次错的「验证通过」。这个字段就是为了
+      // 让下一回不必再猜——状态写在工具返回里，而不是藏在我对日志的解读里。
+      let ambPoll: string
+      if (config.ambPollMs <= 0) {
+        ambPoll = '关闭（ambPollMs=0）'
+      } else if (config.ambTaskId === '') {
+        ambPoll = '关闭（缺 ambTaskId——AMB 按 UA 分任务，不给 id 只会读到插件自己那个空任务）'
+      } else {
+        ambPoll = '开：每 ' + String(config.ambPollMs) + 'ms 读 task ' + config.ambTaskId
+      }
+
       return {
         online: comfy.online,
         ...(comfy.url !== '' ? { url: comfy.url } : {}),
@@ -451,6 +484,7 @@ export function apply(ctx: Context, config: Config): void {
         ...(pid !== undefined ? { pid } : {}),
         amb_online: amb.online,
         ...(amb.error !== undefined ? { amb_error: amb.error } : {}),
+        amb_poll: ambPoll,
         python_ok: py.ok,
         ...(py.ok ? {} : { python_reason: py.reason ?? '未知' }),
         ...(hint !== undefined ? { hint } : {}),
@@ -516,15 +550,22 @@ export function apply(ctx: Context, config: Config): void {
     },
   }))
 
-  // ---------- AMB 消息转达：本插件真正不可替代的那件事 ----------
-  // 前两个工具补的是「进程外视角」，这一段补的是**「他说话我能不能马上知道」**。
-  // AMB 是请求-响应式 MCP，没有推送通道（initialize 报 resources.listChanged = false），
-  // 所以他在工作台里打的字只有我主动去调才看得见。2026-12-03 实测：他发「继续」时我正在改技能，
-  // 那句话在 AMB 库里躺了好几分钟，直到我碰巧调了一次 get_situation 才发现。
-  // 这里只读 get_situation、比 task.asked.id（不消费），变了就投进会话。
-  if (config.ambPollMs > 0) {
+  // ---------- AMB 消息转达 ----------
+  // 意图：他在 AMB 工作台里打的字 / 点的选项，能不能自动到我这儿。
+  //
+  // **2026-12-03 实测结论：默认不工作，所以默认关闭（ambPollMs = 0）。**
+  // AMB 按 User-Agent 区分「接入的 AI 客户端」，各给一套任务空间——`UA=node`（本插件的裸
+  // fetch）、`UA=curl`、宿主 MCP 客户端（`@modelcontextprotocol/client`）三者拿到的 `task.id`
+  // 互不相同，四次稳定复现。而他在界面上产生的消息只落在**宿主客户端**那个任务里。
+  // 于是本插件不带 `ambTaskId` 时读到的永远是它自己那个空任务：提醒会安静地什么也不做，
+  // 却让人以为机制在工作——那比没有更糟（2026-12-03 我就据此说过一次错的「验证通过」）。
+  //
+  // 要真开：同时给 `ambPollMs > 0` 和 `ambTaskId`（后者从 `mcp__amb__*` 工具返回的 task.id 取）。
+  // 任务 id 变了插件会读不到，表现为 `get_situation` 回的不是请求的那个 id ⇒ 只告警一次。
+  if (config.ambPollMs > 0 && config.ambTaskId !== '') {
     let baseline: string | undefined
     let inFlight = false
+    let warnedDrift = false
 
     const pickSession = (): string | undefined => {
       if (config.ambTargetSession !== '') return config.ambTargetSession
@@ -548,8 +589,18 @@ export function apply(ctx: Context, config: Config): void {
       if (inFlight) return // 上一轮还没回来（ComfyUI 卡住时）就跳过，不叠请求
       inFlight = true
       try {
-        const situation = await fetchSituation(config.comfyuiPort, 6000)
+        const situation = await fetchSituation(config.comfyuiPort, 6000, config.ambTaskId)
         if (situation === undefined) return // 读不到是正常状态：服务没起 / 他还没用过 AMB
+        // 失效检测：AMB 对无效的 task id **不报错**，而是回退到另一个任务（2026-12-03 实测）。
+        // 于是「读到了」不等于「读对了」——必须比对返回的 id。只告警一次：每 20 秒刷同一行
+        // 会把日志变成噪音，而「闸一直红就没人看」正是我自己写过的教训。
+        if (situation.taskId !== undefined && situation.taskId !== config.ambTaskId) {
+          if (!warnedDrift) {
+            warnedDrift = true
+            logger.warn('AMB 任务 id 已失效：配的是 ' + config.ambTaskId + '，实际回到 ' + situation.taskId + '。轮询已停，请把新的 task.id 填进 ambTaskId。')
+          }
+          return
+        }
         const decision = decideRemind(situation, baseline)
         baseline = decision.baseline
         if (!decision.remind) return

@@ -199,9 +199,14 @@ async function callTool(port: number, name: string, args: Record<string, unknown
  * 失败一律返回 undefined，**绝不抛**——调用方是定时器，而定时器里逃逸的异常会杀死宿主
  * web 进程（dsh-agent-cluster 2026-09-14 的真实事故：消息到达 1 秒后进程消失）。
  * 「这一轮没读到」是正常状态（ComfyUI 没起 / 他还没用过 AMB），不是故障。
+ *
+ * @param taskId - **必须给**才读得到他的任务。AMB 按 User-Agent 区分 AI 客户端并各给一套任务
+ *   （2026-12-03 实测四次稳定复现），裸调用读到的是本插件自己那个永远空着的任务。
+ *   传空串 = 不指定，等于放弃这一轮（返回的 taskId 会是别的任务，调用方据此判失效）。
  */
-export async function fetchSituation(port: number, timeoutMs = 6000): Promise<AmbSituation | undefined> {
-  const raw = await callTool(port, 'get_situation', {}, timeoutMs)
+export async function fetchSituation(port: number, timeoutMs = 6000, taskId = ''): Promise<AmbSituation | undefined> {
+  const args: Record<string, unknown> = taskId === '' ? {} : { task: taskId }
+  const raw = await callTool(port, 'get_situation', args, timeoutMs)
   if (raw === undefined) return undefined
   return parseSituation(raw)
 }
