@@ -66,6 +66,18 @@ export interface Config {
   /** 孤儿化启动器（切断父链，web 重启不连带杀掉 ComfyUI）；空串 = 直接 spawn */
   spawnDetachedPath: string
   /**
+   * 追加到 `main.py` 的额外启动参数（每条一个数组元素，不做 shell 解析）。
+   *
+   * 为什么需要它：插件此前把参数**硬编码**在代码里，于是它和用户的
+   * `启动_ComfyUI.bat` 成了两个真源——用插件起服务时 bat 里的参数完全不生效，
+   * 表现为「我改了启动器，重启后行为没变」（2026-12-08 实测：加了
+   * `--enable-cors-header` 但进程命令行里没有，CORS 预检仍 403）。
+   *
+   * 修法不是把参数再写一份到代码里，而是**让调用方能追加**：约定 bat 仍是你手动起服务时的
+   * 唯一真源，本节只负责补上插件路径需要的差异（缺什么补什么，不重写已有参数）。
+   */
+  extraArgs: string[]
+  /**
    * 轮询间隔（ms）。**默认 0 = 关闭**。
    *
    * 为什么默认关：AMB 按 User-Agent 区分 AI 客户端并各给一套任务空间（2026-12-03 实测：
@@ -94,6 +106,7 @@ export const Config: z<Config> = z.object({
   comfyuiPython: z.string().default('E:/alice/comfyui/.venv/Scripts/python.exe'),
   comfyuiPort: z.number().default(8300),
   spawnDetachedPath: z.string().default('E:/alice/self-plugins/dsh-agent-nodeforge/scripts/spawn-detached.mjs'),
+  extraArgs: z.array(z.string()).default([]),
   ambPollMs: z.number().default(0),
   ambTargetSession: z.string().default(''),
   ambTaskId: z.string().default(''),
@@ -263,7 +276,11 @@ async function startServer(config: Config, logger: Logger): Promise<{ ok: boolea
   let pid: number | undefined
   try {
     // -u 无缓冲：排障时 tail 日志不滞后
-    const pyArgs = ['-u', 'main.py', '--listen', '127.0.0.1', '--port', String(config.comfyuiPort), '--enable-manager', '--preview-method', 'auto']
+    const pyArgs = [
+      '-u', 'main.py', '--listen', '127.0.0.1', '--port', String(config.comfyuiPort),
+      '--enable-manager', '--preview-method', 'auto',
+      ...config.extraArgs,
+    ]
     // 孤儿化（2026-10-28 修，别删）：直接 spawn + detached:true 在 Windows 上**不等于**孤儿化。
     // 守护重启 web 用 taskkill /T 沿 ParentProcessId 链遍历 ⇒ 直接子进程被连带杀掉。
     // 经一个 150ms 后自灭的中间层转手，父链就断了。
